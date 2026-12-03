@@ -71,8 +71,9 @@ EXE="$GAME/FalloutNV.exe"
 echo "== recompiling $EXE (about ten minutes)"
 "$HERE/recomp/build_fnv.sh" "$EXE"
 "$HERE/recomp/tools/build_app.sh" "$HERE/recomp/work/fnv" >/dev/null
-echo "== the launch window's art, from your own archives"
-python3 "$HERE/recomp/tools/fnv_art.py" "$GAME" "$DATA/art" || echo "   (no art: the launch window uses plain colours)"
+echo "== the launch window's art: from your own archives (the billboards, the endings' slides, the intro with ffmpeg) and Steam's"
+STORE_ART=--store; [ -n "${DS_NO_DOWNLOADS:-}" ] && STORE_ART=""
+python3 "$HERE/recomp/tools/fnv_art.py" "$GAME" "$DATA/art" $STORE_ART >/dev/null || echo "   (no art: the launch window uses plain colours)"
 
 A="$APPS/$APP_NAME.app"; echo "== installing $A"
 mkdir -p "$APPS"; rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"

@@ -48,7 +48,7 @@
     "-DRT_TSO",
     "-DRT_HOST_RC_INIT=UINT32_MAX"
   ],
-  "art": "fnv_art.py",
+  "art": ["fnv_art.py", "{game}", "{art}", "--store"],
   "log": "FalloutNVNative",
   "local_network": "Fallout: New Vegas doesn't use your local network.",
   "build": "./build_fnv.sh \"$GAME/FalloutNV.exe\" && ./tools/build_app.sh \"$PWD/work/fnv\"",
@@ -70,7 +70,8 @@
     "CoreGraphics",
     "CoreFoundation",
     "AudioToolbox",
-    "CoreImage"
+    "CoreImage",
+    "GameController"
   ],
   "style": "iron",
   "title": "FALLOUT: NEW VEGAS",

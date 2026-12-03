@@ -3,6 +3,7 @@
 // (src/renderer), and input (mouse/keyboard -> Windows messages and key state, relative mouse like the original).
 //   DungeonSiegeNative --exe <DungeonSiege.exe> --game <game folder> --data <folder for C: and saved files>
 #import <AppKit/AppKit.h>
+#import <GameController/GameController.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #ifndef DS_BUILD
@@ -428,6 +429,19 @@ static void capture(int on)
  * notch a full-screen window sits below the camera housing, so the screen size given to the game leaves that band out. */
 static void enter_fullscreen(void) { if (win && !(win.styleMask & NSWindowStyleMaskFullScreen)) [win toggleFullScreen:nil]; }
 static void leave_fullscreen(void) { if (win && (win.styleMask & NSWindowStyleMaskFullScreen)) [win toggleFullScreen:nil]; }
+/* The game's window is presented once the app's activation has finished (activation is asynchronous: full screen or
+ * the screen-sized window before it can land on another Space, out of sight), and only then does the launch window,
+ * kept up until now so the app keeps its activation and its Space, go (ds_launcher_game_shown, the launcher). */
+static int awaiting_game_activation;
+static void finish_game_presentation(void)
+{
+    if (!awaiting_game_activation || !win || !NSApp.active) return;
+    awaiting_game_activation = 0;
+    [win makeKeyAndOrderFront:nil]; capture(1);
+    if (getenv("DS_BORDERLESS")) [NSApp setPresentationOptions:NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar];   /* the old way: a screen-sized window */
+    else enter_fullscreen();
+    void ds_launcher_game_shown(void); ds_launcher_game_shown();
+}
 static void window_created(uint32_t hwnd, int x, int y, int w, int h, uint32_t style)
 {
     (void)x; (void)y; (void)w; (void)h; (void)style;
@@ -449,6 +463,7 @@ static void window_created(uint32_t hwnd, int x, int y, int w, int h, uint32_t s
         GameView *v = [[GameView alloc] initWithFrame:f]; v.wantsLayer = YES;
         win.contentView = v; [win makeFirstResponder:v];
         win.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+        if (!test_mode && !lab_mode) win.collectionBehavior |= NSWindowCollectionBehaviorMoveToActiveSpace;
         [win setLevel:NSNormalWindowLevel];
     });
 }
@@ -460,14 +475,14 @@ static void window_changed(uint32_t hwnd, int x, int y, int w, int h, int visibl
         if (!win) return;
         if (visible && !win.visible) {
             if (test_mode) [win orderBack:nil];
-            else if (lab_mode) { [win makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES]; void lab_window_show(void); lab_window_show(); }
+            else if (lab_mode) { [win makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES]; void ds_launcher_game_shown(void); ds_launcher_game_shown(); void lab_window_show(void); lab_window_show(); }
             else {
-                [win makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES]; capture(1);
-                if (getenv("DS_BORDERLESS")) [NSApp setPresentationOptions:NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar];   /* the old way: a screen-sized window */
-                else enter_fullscreen();
+                awaiting_game_activation = 1;
+                [win makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES];
+                dispatch_async(dispatch_get_main_queue(), ^{ finish_game_presentation(); });   /* (already active: no notification comes) */
             }
         }
-        else if (!visible && win.visible) { leave_fullscreen(); [win orderOut:nil]; capture(0); }
+        else if (!visible) { awaiting_game_activation = 0; if (win.visible) { leave_fullscreen(); [win orderOut:nil]; capture(0); } }
     });
 }
 
@@ -595,13 +610,13 @@ static void type_text(NSString *text)
 
 @interface AppDelegate : NSObject <NSApplicationDelegate> @end
 @implementation AppDelegate
-- (void)applicationDidBecomeActive:(NSNotification *)n { (void)n; if (win.visible && !lab_mode) capture(1); if (!test_mode) post(0x1c, 1, 0); }
+- (void)applicationDidBecomeActive:(NSNotification *)n { (void)n; dispatch_async(dispatch_get_main_queue(), ^{ finish_game_presentation(); }); if (win.visible && !lab_mode) capture(1); if (!test_mode) post(0x1c, 1, 0); }
 - (void)applicationDidResignActive:(NSNotification *)n { (void)n; capture(0); w32_di_release_all(); if (!test_mode) post(0x1c, 0, 0); }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)s { (void)s; ds_trace_save(&frame_trace); return NSTerminateNow; }
 @end
 
 /* After a crash: say so, and offer the report (not in test mode). */
-static void show_report_alert(NSString *title, NSString *path)
+static void show_report_alert_plain(NSString *title, NSString *path)
 {
     NSAlert *al = [NSAlert new]; al.alertStyle = NSAlertStyleWarning; al.messageText = title;
     al.informativeText = [NSString stringWithFormat:@"A report was saved:\n%@\n\nIt says what the game was doing, so the problem can be found and fixed.", path];
@@ -609,6 +624,10 @@ static void show_report_alert(NSString *title, NSString *path)
     [NSApp activateIgnoringOtherApps:YES];
     if ([al runModal] == NSAlertFirstButtonReturn) [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]];
 }
+#define CRASHLOG_GAME @"Fallout: New Vegas"
+#define CRASHLOG_REPO @"Joshspeakman/fallout-nv-mac"
+#define CRASHLOG_OPTIONS @[@"resolution", @"frameRate", @"notch", @"antialiasing", @"interfaceSize"]
+#include "crash_log.m"   /* the crash log (launcher option "Keep a crash log"): show_report_alert */
 static void *game_thread(void *arg)
 {
     (void)arg; char msg[256];
@@ -616,7 +635,7 @@ static void *game_thread(void *arg)
     fprintf(stderr, HOST_NAME ": game ended: %s\n", msg);
     ds_trace_save(&frame_trace);
     game_running = 0;
-    const char *rp = !strncmp(msg, "fault", 5) ? w32_crash_last_path() : 0;
+    const char *rp = !strncmp(msg, "fault", 5) ? w32_crash_last_path() : crashlog_unreported(msg);
     NSString *path = rp ? @(rp) : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
         capture(0);
@@ -674,6 +693,29 @@ static int bundle_launch(const char *argv0, const char **exe, const char **game,
     *exe = strdup([res stringByAppendingPathComponent:cfg[@"exe"] ?: @"DungeonSiege2.exe"].fileSystemRepresentation);
     *game = strdup(g.fileSystemRepresentation); *data = strdup(d.fileSystemRepresentation);
     return 1;
+}
+
+/* Quick exit from a controller (with Command-Q and the game's own Quit menu): View + Menu held for 1.5 s quits, from
+ * any controller, in any game or menu. DS_QA_QUIT=hold (development) holds it 3 s after start. */
+static void quick_exit_watch(void)
+{
+    static dispatch_source_t t; static double since; static int qa = -1;
+    if (t) return;
+    if (qa < 0) qa = getenv("DS_QA_QUIT") && !strcmp(getenv("DS_QA_QUIT"), "hold");
+    double start = CACurrentMediaTime();
+    t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(t, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(t, ^{
+        int held = qa && CACurrentMediaTime() - start >= 3;
+        for (GCController *c in GCController.controllers) {
+            GCExtendedGamepad *g = c.extendedGamepad;
+            if (g && g.buttonMenu.pressed && g.buttonOptions.pressed) held = 1;
+        }
+        if (!held) { since = 0; return; }
+        if (!since) since = CACurrentMediaTime();
+        else if (CACurrentMediaTime() - since >= 1.5) { fprintf(stderr, "host: quick exit (View + Menu held)\n"); [NSApp terminate:nil]; }
+    });
+    dispatch_resume(t);
 }
 
 int main(int argc, char **argv)
@@ -739,7 +781,7 @@ int main(int argc, char **argv)
             if (getenv("DS_LAB_TOOLS")) t = @(getenv("DS_LAB_TOOLS"));
             void lab_window_setup(const char *, const char *, const char *); lab_window_setup(data, game, t.stringByStandardizingPath.UTF8String);
         }
-        w32_crash_init(data, DS_BUILD); w32_crash_thread("macOS UI thread");
+        w32_crash_init(data, DS_BUILD); crashlog_init(data); w32_crash_thread("macOS UI thread");
         { void w32_registry_install(const char *); w32_registry_install(data); }   /* values the game's installer would have written */
         NSSetUncaughtExceptionHandler(on_objc_exception);
         test_mode = getenv("DS_TEST") && atoi(getenv("DS_TEST"));
@@ -753,7 +795,7 @@ int main(int argc, char **argv)
         lab_mode = !test_mode && getenv("DS_TEST_LAB") && !strcmp(getenv("DS_TEST_LAB"), "1");
         if (test_mode) parse_script();
 
-        [NSApplication sharedApplication]; [NSApp setActivationPolicy:test_mode ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+        [NSApplication sharedApplication]; [NSApp setActivationPolicy:test_mode ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular]; quick_exit_watch();
         AppDelegate *del = [AppDelegate new]; NSApp.delegate = del;
         NSMenu *bar = [NSMenu new], *appm = [NSMenu new]; NSMenuItem *it = [NSMenuItem new]; it.submenu = appm; [bar addItem:it];
         [appm addItemWithTitle:@"Quit " DS2_TITLE action:@selector(terminate:) keyEquivalent:@"q"]; NSApp.mainMenu = bar;
