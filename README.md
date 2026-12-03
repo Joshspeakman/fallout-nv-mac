@@ -34,7 +34,11 @@ under Proton: both are given the same inputs and screenshots are taken at the sa
   the build gives guest memory accesses x86's ordering (`RT_TSO` in `recomp/runtime/rt.h`; the thread's own stack is
   left plain, so it costs little), and every `lock`-prefixed instruction is a real hardware atomic.
 - **The launch window** shows the game's title and loading-screen art (read from your own archives at install time)
-  and sets the resolution, the notch, the frame rate and updates.
+  and sets the resolution, the notch, the frame rate, antialiasing and updates.
+- **Antialiasing**: the launch window's Off / 2x / 4x MSAA (4x by default, as the original's 4 Samples;
+  `DSR_MSAA=2|4` outside it; Apple GPUs take at most 4 samples, so 8 gives 4). The renderer multisamples the screen's render targets, depth buffer and HDR scene,
+  as a driver override does; the game's own MSAA path stays off, so the water keeps its reflections, as the original
+  shows them with antialiasing off. 4x costs about 1.4 ms of GPU time a frame at 2560×1440 (M1 Pro).
 
 Install (Apple Silicon, the Xcode command line tools and python3):
 
@@ -136,6 +140,16 @@ recomp/build_fnv.sh …` relinks after runtime-only changes.
   - `DSR_SKIP_PROG` leaves a program's draws out.
   - `DSR_RED_PROG` paints a program's pixels red.
   - `D3D9_NANPAINT` paints NaN or infinite shader outputs magenta.
+
+## Crash log
+
+The launch window's **Crash Log** setting ("Keep a crash log") is on unless you turn it off. When the game stops
+unexpectedly, a short log is saved in the data folder's `crash-logs` folder (the newest 20 are kept) and shown to you,
+with Copy, Show the file and **Send report…**. It holds the game and its build, how it ended, where it stopped, your
+macOS version and Mac model, the display options and the end of the session log. Nothing personal is collected: the
+home folder, account and computer names, drive names and network addresses are removed, and no files or game media are
+included. Nothing is sent on its own: Send report opens a GitHub issue page with the text filled in, which you read and
+submit yourself (it needs a GitHub account). With the setting off, crashes are handled as before.
 
 ## How it works
 
